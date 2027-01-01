@@ -1,42 +1,55 @@
 # SilentCam (SysMonitor)
 
-一款极简、无第三方依赖的 Android 后台拍照/录像工具（纯 Java + Android SDK 原生 Camera2 / MediaRecorder 实现，APK 体积仅约 16 KB）。
+一款极简、无第三方依赖的 Android 后台拍照/分段循环录像工具（纯 Java + Android SDK 原生 Camera2 / MediaRecorder 实现，APK 体积仅约 28 KB）。
 
-> **安装包下载（v1.2 原始编译归档）**
+> **安装包下载**
 >
-> - **仓库直链**：[`release/SysMonitor-v1.2.apk`](release/SysMonitor-v1.2.apk)
+> - **最新版本（v1.3 · 支持分段循环录制、容量上限自动清理、后台保活续录）**：
+>   - GitHub Releases：[v1.3 Release](https://github.com/jun945/silentcam/releases/tag/v1.3) · [`SysMonitor-v1.3.apk`](https://github.com/jun945/silentcam/releases/download/v1.3/SysMonitor-v1.3.apk)
+>   - 仓库直链：[`release/SysMonitor-v1.3.apk`](release/SysMonitor-v1.3.apk)
+> - **历史版本（v1.2 原始归档）**：[`release/SysMonitor-v1.2.apk`](release/SysMonitor-v1.2.apk)
 > - **SHA-256 校验**：见 [`release/SHA256SUMS.txt`](release/SHA256SUMS.txt)
-> - **包名 / 版本**：`com.silent.cam` · `v1.2`（`versionCode = 3`）
+> - **包名 / 版本**：`com.silent.cam` · `v1.3`（`versionCode = 4`）
 > - **SDK 要求**：`minSdkVersion = 26`（Android 8.0+），`targetSdkVersion = 29`
+>
+> **升级提示**：`v1.3` 使用新的本地构建证书签名，若设备已安装 `v1.2`，请先卸载旧版再安装 `v1.3`。
 
 ## 功能特性
 
 - **极简轻量**：零第三方库、零网络权限（无 `INTERNET` 权限），纯本地离线运行。
-- **前台服务后台采集**（`CamService`）：
-  - 基于 Camera2 API，自动匹配前后摄分辨率，采用 JPEG + YUV 双流配置兼容常见 HAL 限制。
-  - 录像支持 H.264 + AAC（MP4，30fps，8Mbps），无麦克风权限时自动降级为纯视频录制。
-  - 支持手动切换启停（再点一次停止并保存）或指定录制定时秒数自动停止。
+- **分段循环录制（v1.3 新增）**：
+  - 按设定分段时长（默认 `180` 秒，支持 `15` ~ `3600` 秒）自动切分并安全落盘（每次切分正确写入 MP4 `moov` 索引），即使意外中断也能保证已完成的旧片段全部可正常播放。
+  - 基于 Camera2 + MediaRecorder（H.264 + AAC，30fps，8Mbps），无麦克风权限时自动降级为纯视频录制。
+- **存储空间配额与自动滚动清理（v1.3 新增）**：
+  - 支持在界面或广播参数中自定义录像存储上限（默认 `500 MB`，支持 `50 MB` ~ `204800 MB`，设 `0` 为不限配额）。
+  - **新分段开始前**：自动预留下一分段所需空间，按时间从旧到新删除已完成的旧视频（绝不删除当前正在写入的文件）。
+  - **录制中每 10 秒巡检**：目录占用达到上限 **90%** 或设备物理剩余空间低于 **100 MB** 时，立即滚动删除最旧片段直至回落到上限 **75%** 以下；若单个分段体积逼近上限 80%，提前切分。
+- **锁屏与后台清退抗中断（v1.3 增强）**：
+  - 录制期间持有 `PARTIAL_WAKE_LOCK`，避免息屏/锁屏休眠导致录停或计时漂移。
+  - `CamService` 配置 `android:stopWithTask="false"` + `START_STICKY` + 持久化录制状态（`SharedPreferences`），划掉最近任务卡片不会停止前台服务；进程被系统内存回收后支持自动恢复循环录制。
+  - 覆写 `onTaskRemoved()` 与 `onDestroy()`：系统销毁服务前先优雅 `mr.stop()` 保存当前片段（避免 MP4 损坏），并在开启“自动续录”时通过 `AlarmManager` 调度重启看门狗尝试拉起续录；摄像头异常断开时自动 3 秒重连。
 - **多种触发方式**：
-  - **应用主界面（`MainActivity`）**：4 个快捷按钮分别对应前摄拍照（`Check A1`）、后摄拍照（`Check A2`）、前摄录像（`Sync B1`）、后摄录像（`Sync B2`）。
-  - **下拉快捷磁贴（`RecTileService`）**：支持在系统快捷设置栏一键切换开始/停止录像，状态同步显示。
-  - **广播 / ADB 指令触发（`CmdReceiver`）**：支持通过 `am broadcast` 指定动作、摄像头方向与录制时长。
+  - **主界面（`MainActivity`）**：显示实时状态/已用容量/片段数，提供前/后摄拍照、前/后摄循环录像、停止录制、容量上限与分段时长配置、手动立即清理。
+  - **下拉快捷磁贴（`RecTileService`）**：系统快捷设置栏一键启停循环录像。
+  - **广播 / ADB 指令（`CmdReceiver`）**：支持脚本或自动化工具远程/定时控制。
 
 ## 项目结构
 
 ```text
 .
-├── AndroidManifest.xml                # 应用清单（权限与组件声明）
+├── AndroidManifest.xml                # 应用清单（权限、stopWithTask=false 等声明）
 ├── build.sh                           # 一键命令行编译、对齐与签名脚本
 ├── release/
-│   ├── SysMonitor-v1.2.apk            # 原始构建归档安装包（~16.4 KB）
+│   ├── SysMonitor-v1.3.apk            # v1.3 发布安装包（~28.4 KB）
+│   ├── SysMonitor-v1.2.apk            # v1.2 原始归档安装包（~16.4 KB）
 │   └── SHA256SUMS.txt                 # SHA-256 校验文件
 ├── res/
 │   └── values/strings.xml             # 应用名称资源
 └── src/com/silent/cam/
-    ├── MainActivity.java              # 极简控制界面
-    ├── CamService.java                # 前台服务：Camera2 拍照与 MediaRecorder 录像
+    ├── MainActivity.java              # 控制界面与容量/分段设置面板
+    ├── CamService.java                # 前台服务：分段循环录制、配额清理、WakeLock 与重启恢复
     ├── RecTileService.java            # 下拉通知栏 Quick Settings 磁贴
-    └── CmdReceiver.java               # 广播触发接收器
+    └── CmdReceiver.java               # 广播触发与看门狗续录接收器
 ```
 
 ## 安装与使用
@@ -44,7 +57,8 @@
 ### 1. 安装与授权
 
 ```bash
-adb install release/SysMonitor-v1.2.apk
+# 若曾安装 v1.2，先卸载：adb uninstall com.silent.cam
+adb install release/SysMonitor-v1.3.apk
 
 # 授予必要权限
 adb shell pm grant com.silent.cam android.permission.CAMERA
@@ -55,26 +69,35 @@ adb shell pm grant com.silent.cam android.permission.READ_EXTERNAL_STORAGE
 
 ### 2. 输出文件位置
 
-拍摄结果保存在本机存储：
-
 - 照片：`/sdcard/DCIM/Camera/.syscache/a/IMG_yyyyMMdd_HHmmss.jpg`
-- 视频：`/sdcard/DCIM/Camera/.syscache/b/VID_yyyyMMdd_HHmmss.mp4`
+- 循环视频：`/sdcard/DCIM/Camera/.syscache/b/VID_yyyyMMdd_HHmmss.mp4`
 
 ### 3. 通过广播 / ADB 触发
 
 ```bash
+# 启动后摄无限循环录像（设置容量上限 1024MB、每段 120 秒）
+adb shell am broadcast -n com.silent.cam/.CmdReceiver \
+  --es action video --es facing back --ei seconds 0 --ei max_mb 1024 --ei segment 120
+
+# 停止循环录像（同时清除自动续录标记）
+adb shell am broadcast -n com.silent.cam/.CmdReceiver \
+  --es action stop
+
 # 前摄拍照
 adb shell am broadcast -n com.silent.cam/.CmdReceiver \
   --es action photo --es facing front
 
-# 后摄录像 10 秒自动停止
+# 手动触发一次旧视频配额清理
 adb shell am broadcast -n com.silent.cam/.CmdReceiver \
-  --es action video --es facing back --ei seconds 10
-
-# 手动模式录像（seconds=0 表示持续录制，再次触发停止）
-adb shell am broadcast -n com.silent.cam/.CmdReceiver \
-  --es action video --es facing front --ei seconds 0
+  --es action prune
 ```
+
+### 4. 系统保活说明（Android 系统限制边界）
+
+`v1.3` 已在 Android 公开规范允许的范围内做了完整的抗清退与分段防损坏优化，但请注意 Android 系统底层机制边界：
+- **普通划卡 / 内存回收 / 锁屏**：`stopWithTask="false"` + `START_STICKY` + `PARTIAL_WAKE_LOCK` + `AlarmManager` 续录看门狗可保持持续循环录制或自动拉起恢复。
+- **国产 ROM 强力清理 / `Force Stop`（强行停止）**：若系统执行了 `am force-stop`，Android 会把应用置为 `stopped` 状态并拦截所有广播、闹钟和 `START_STICKY` 重启；同时 Android 11+ 对纯后台静默拉起摄像头存在系统级限制。
+- **推荐系统配置**：在最近任务中将 `SysMonitor` 加锁，在系统设置中开启 **允许完全后台运行 / 自启动 / 电池优化设为无限制**，并关闭国产系统的“应用速冻 / 墓碑”。
 
 ## 从源码构建
 
@@ -95,12 +118,12 @@ KEY_PASS=mypassword \
 ./build.sh
 ```
 
-## v1.2 归档包校验信息
+## 校验信息
 
-- **文件**：`release/SysMonitor-v1.2.apk`（16,775 bytes）
-- **APK SHA-256**：`2f670705fcb10ba817b16099e31d4a334d40fa28a3c3012d5cc7f599e92a42b7`
-- **签名证书 DN**：`CN=SilentCam, O=Local`
-- **签名证书 SHA-256**：`fb3beebb4d3cf4e4bb35efdfe97f97fa247d9a90607adc179e43e4d42d6e690c`
+| 版本 | versionCode | 文件 | 体积 | APK SHA-256 |
+| --- | --- | --- | --- | --- |
+| **v1.3** | **4** | `release/SysMonitor-v1.3.apk` | 29,069 B | `eaaaa650c8cc6fafef8b339b1019ab2cbc3af1c05bec0860cfc43ec25300d9d6` |
+| v1.2 | 3 | `release/SysMonitor-v1.2.apk` | 16,775 B | `2f670705fcb10ba817b16099e31d4a334d40fa28a3c3012d5cc7f599e92a42b7` |
 
 ## 免责声明
 
