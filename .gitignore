@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+classes/
+gen/
+classes.dex
+unsigned.apk
+aligned.apk
+*.idsig
+SysMonitor.apk
+SilentCam.apk
+
+# Signing keys (never commit private keystores)
+*.keystore
+*.jks
+*.p12
+*.pk8
+*.pem
+
+# Keep archived release APK
+!release/
+!release/*.apk
+!release/SHA256SUMS.txt
