@@ -1,10 +1,17 @@
 package com.silent.cam;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
@@ -14,12 +21,24 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
+    static final int REQ_PERMS = 1001;
+
     TextView statusView;
     EditText maxMbInput;
     EditText segSecInput;
     CheckBox keepAliveBox;
+    Button permBtn;
+    boolean askedPermsOnce = false;
+
+    final BroadcastReceiver resultReceiver = new BroadcastReceiver(){
+        @Override public void onReceive(Context c, Intent i){
+            refreshStatus();
+        }
+    };
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);
@@ -35,15 +54,35 @@ public class MainActivity extends Activity {
         statusView.setTextSize(14f);
         l.addView(statusView);
 
-        l.addView(mk("Check A1", "photo", "front", sp));
-        l.addView(mk("Check A2", "photo", "back", sp));
-        l.addView(mk("Sync B1 (Loop)", "video", "front", sp));
-        l.addView(mk("Sync B2 (Loop)", "video", "back", sp));
+        permBtn = new Button(this);
+        permBtn.setText("Grant Permissions / App Settings");
+        permBtn.setOnClickListener(new View.OnClickListener(){
+            public void onClick(View v){
+                String[] missing = getMissingPermissions();
+                if (missing.length > 0 && (!askedPermsOnce || shouldShowAnyRationale(missing))){
+                    askedPermsOnce = true;
+                    requestPermissions(missing, REQ_PERMS);
+                } else {
+                    openAppSettings();
+                }
+            }
+        });
+        l.addView(permBtn);
+
+        l.addView(mk("Check A1 (Front Photo)", "photo", "front", sp));
+        l.addView(mk("Check A2 (Back Photo)", "photo", "back", sp));
+        l.addView(mk("Sync B1 (Front Loop)", "video", "front", sp));
+        l.addView(mk("Sync B2 (Back Loop)", "video", "back", sp));
 
         Button stopBtn = new Button(this);
         stopBtn.setText("Stop Recording");
         stopBtn.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
+                if (!CamService.RECORDING){
+                    Toast.makeText(MainActivity.this, "Not recording", Toast.LENGTH_SHORT).show();
+                    refreshStatus();
+                    return;
+                }
                 sendSvcAction("stop", null);
                 statusView.postDelayed(new Runnable(){ public void run(){ refreshStatus(); } }, 500L);
             }
@@ -96,28 +135,119 @@ public class MainActivity extends Activity {
 
         sv.addView(l);
         setContentView(sv);
+
+        String[] missing = getMissingPermissions();
+        if (missing.length > 0){
+            askedPermsOnce = true;
+            requestPermissions(missing, REQ_PERMS);
+        }
         refreshStatus();
     }
 
     @Override protected void onResume(){
         super.onResume();
+        IntentFilter f = new IntentFilter("com.silent.cam.RESULT");
+        if (Build.VERSION.SDK_INT >= 33){
+            registerReceiver(resultReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(resultReceiver, f);
+        }
         refreshStatus();
+    }
+
+    @Override protected void onPause(){
+        super.onPause();
+        try { unregisterReceiver(resultReceiver); } catch (Exception ignore){}
+    }
+
+    String[] getMissingPermissions(){
+        List<String> need = new ArrayList<String>();
+        String[] base = new String[]{
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        };
+        for (String p : base){
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED){
+                need.add(p);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33){
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED){
+                need.add(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+        return need.toArray(new String[0]);
+    }
+
+    boolean shouldShowAnyRationale(String[] perms){
+        for (String p : perms){
+            if (shouldShowRequestPermissionRationale(p)) return true;
+        }
+        return false;
+    }
+
+    boolean hasCameraPerm(){
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    void openAppSettings(){
+        Intent it = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        it.setData(Uri.fromParts("package", getPackageName(), null));
+        startActivity(it);
+    }
+
+    @Override public void onRequestPermissionsResult(int reqCode, String[] perms, int[] results){
+        super.onRequestPermissionsResult(reqCode, perms, results);
+        if (reqCode == REQ_PERMS){
+            if (hasCameraPerm()){
+                Toast.makeText(this, "Permissions updated", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "CAMERA permission required (tap Grant or Settings)", Toast.LENGTH_LONG).show();
+            }
+            refreshStatus();
+        }
     }
 
     void refreshStatus(){
         SharedPreferences sp = getSharedPreferences(CamService.PREFS, MODE_PRIVATE);
         int cap = sp.getInt(CamService.KEY_MAX_MB, CamService.DEFAULT_MAX_MB);
         int seg = sp.getInt(CamService.KEY_SEGMENT_SEC, CamService.DEFAULT_SEGMENT_SEC);
-        long usedMb = CamService.getVideoUsageBytes() / (1024L * 1024L);
-        int count = CamService.getVideoFileCount();
-        long freeMb = CamService.getFreeDiskBytes(CamService.videoDir()) / (1024L * 1024L);
+        long usedMb = CamService.getVideoUsageBytes(this) / (1024L * 1024L);
+        int count = CamService.getVideoFileCount(this);
+        long freeMb = CamService.getFreeDiskBytes(CamService.videoDir(this)) / (1024L * 1024L);
         String state = CamService.RECORDING
             ? ("Recording (" + CamService.CURRENT_FACING + ", seg #" + CamService.SEGMENT_COUNT + ")")
             : "Idle";
         String capStr = cap > 0 ? (cap + " MB") : "Unlimited";
+
+        String[] missing = getMissingPermissions();
+        String permLine;
+        if (missing.length == 0){
+            permLine = "Perms: All granted";
+            permBtn.setText("Open App Settings (Battery / Perms)");
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (int idx = 0; idx < missing.length; idx++){
+                if (idx > 0) sb.append(", ");
+                String shortName = missing[idx].substring(missing[idx].lastIndexOf('.') + 1);
+                sb.append(shortName);
+            }
+            permLine = "Missing Perms: " + sb.toString();
+            permBtn.setText("Grant Missing Permissions (" + missing.length + ")");
+        }
+
+        String dirPath = CamService.resolveBaseDir(this).getAbsolutePath();
+        String lastLine = (CamService.LAST_MSG != null && CamService.LAST_MSG.length() > 0)
+            ? ("\nLast: " + CamService.LAST_MSG) : "";
+
         statusView.setText("State: " + state
+            + "\n" + permLine
             + "\nUsed: " + usedMb + " MB / " + capStr + " (" + count + " clips)"
-            + "\nSegment: " + seg + "s | Disk Free: " + freeMb + " MB\n");
+            + "\nSegment: " + seg + "s | Disk Free: " + freeMb + " MB"
+            + "\nDir: " + dirPath
+            + lastLine + "\n");
     }
 
     void saveSettings(SharedPreferences sp, boolean showToast){
@@ -163,12 +293,25 @@ public class MainActivity extends Activity {
         btn.setText(label);
         btn.setOnClickListener(new View.OnClickListener(){
             public void onClick(View v){
+                if (!hasCameraPerm()){
+                    Toast.makeText(MainActivity.this, "Please grant CAMERA permission first", Toast.LENGTH_SHORT).show();
+                    String[] missing = getMissingPermissions();
+                    if (missing.length > 0){
+                        requestPermissions(missing, REQ_PERMS);
+                    } else {
+                        openAppSettings();
+                    }
+                    return;
+                }
                 saveSettings(sp, false);
                 sp.edit().putString(CamService.KEY_FACING, facing).commit();
                 Intent i = new Intent(MainActivity.this, CamService.class);
                 i.putExtra("action", action);
                 i.putExtra("facing", facing);
                 i.putExtra("seconds", 0);
+                if ("photo".equals(action) && !CamService.RECORDING){
+                    Toast.makeText(MainActivity.this, "Capturing " + facing + " photo...", Toast.LENGTH_SHORT).show();
+                }
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
                 else startService(i);
                 statusView.postDelayed(new Runnable(){ public void run(){ refreshStatus(); } }, 600L);

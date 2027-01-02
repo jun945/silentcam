@@ -1,5 +1,6 @@
 package com.silent.cam;
 
+import android.Manifest;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -9,6 +10,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.hardware.camera2.*;
 import android.media.MediaRecorder;
 import android.os.*;
@@ -17,6 +19,7 @@ import android.util.Size;
 import android.view.Surface;
 import android.widget.Toast;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -48,6 +51,7 @@ public class CamService extends Service {
     static volatile boolean RECORDING = false;   // 全局可读：磁贴/界面判断状态
     static volatile String CURRENT_FACING = "front";
     static volatile int SEGMENT_COUNT = 0;
+    static volatile String LAST_MSG = "";
 
     String facing = "front";
     int totalSeconds = 0;                        // 0 = 持续循环录制直至手动停止
@@ -107,6 +111,10 @@ public class CamService extends Service {
         return prefs().getBoolean(KEY_LOOP_ACTIVE, false);
     }
 
+    boolean hasCameraPerm(){
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
     public static int clampMaxMb(int v){
         if (v <= 0) return 0; // 0 = 不限制容量（仍保留系统物理空间保护）
         if (v < MIN_MAX_MB) return MIN_MAX_MB;
@@ -128,16 +136,29 @@ public class CamService extends Service {
         }
     }
 
+    boolean beginForegroundSafe(String what){
+        try {
+            startForeground(VID, buildNotif(what));
+            return true;
+        } catch (Exception e){
+            Log.e(TAG, "startForeground failed: " + e);
+            LAST_MSG = "fg err: " + e.getMessage();
+            toast("Foreground start failed: " + e.getMessage());
+            stopSelf();
+            return false;
+        }
+    }
+
     @Override public int onStartCommand(Intent i, int f, int id){
         loadPrefs();
 
         // START_STICKY 在进程被系统回收后重启时 intent 为 null
         if (i == null){
-            if (isLoopActive() && keepAlive){
+            if (isLoopActive() && keepAlive && hasCameraPerm()){
                 Log.i(TAG, "START_STICKY restart: resuming loop recording");
                 userStopped = false;
                 totalSeconds = 0;
-                startForeground(VID, buildNotif("video"));
+                if (!beginForegroundSafe("video")) return START_NOT_STICKY;
                 acquireWakeLock();
                 startRec();
                 return START_STICKY;
@@ -161,6 +182,8 @@ public class CamService extends Service {
             if (recording){
                 stopVideo(true);
             } else {
+                LAST_MSG = "Not recording";
+                toast("Not recording");
                 stopGracefully();
             }
             return START_NOT_STICKY;
@@ -178,7 +201,8 @@ public class CamService extends Service {
 
         if ("prune".equals(action)){
             int removed = pruneStorage(false);
-            toast("Cleaned " + removed + " old file(s)");
+            LAST_MSG = "Cleaned " + removed + " old file(s)";
+            toast(LAST_MSG);
             if (recording){
                 updateNotif("video");
                 return START_STICKY;
@@ -191,14 +215,14 @@ public class CamService extends Service {
             if (recording){
                 return START_STICKY;
             }
-            if (!isLoopActive() || !keepAlive){
+            if (!isLoopActive() || !keepAlive || !hasCameraPerm()){
                 stopGracefully();
                 return START_NOT_STICKY;
             }
             userStopped = false;
             totalSeconds = 0;
             CURRENT_FACING = facing;
-            startForeground(VID, buildNotif("video"));
+            if (!beginForegroundSafe("video")) return START_NOT_STICKY;
             acquireWakeLock();
             startRec();
             return START_STICKY;
@@ -214,12 +238,22 @@ public class CamService extends Service {
                 stopVideo(true);
                 return START_NOT_STICKY;
             }
+            if (!hasCameraPerm()){
+                LAST_MSG = "Missing CAMERA permission";
+                toast(LAST_MSG);
+                setLoopActive(false);
+                stopGracefully();
+                return START_NOT_STICKY;
+            }
             userStopped = false;
             SEGMENT_COUNT = 0;
             CURRENT_FACING = facing;
             setLoopActive(totalSeconds <= 0);
             cancelRestartAlarm();
-            startForeground(VID, buildNotif("video"));
+            if (!beginForegroundSafe("video")){
+                setLoopActive(false);
+                return START_NOT_STICKY;
+            }
             acquireWakeLock();
             startRec();
             if (totalSeconds > 0){
@@ -228,10 +262,16 @@ public class CamService extends Service {
             return totalSeconds <= 0 ? START_STICKY : START_NOT_STICKY;
         } else if ("photo".equals(action)){
             if (recording){
-                toast("Busy, request skipped");
+                toast("Busy recording, stop first");
                 return START_STICKY;
             }
-            startForeground(VID, buildNotif("photo"));
+            if (!hasCameraPerm()){
+                LAST_MSG = "Missing CAMERA permission";
+                toast(LAST_MSG);
+                stopGracefully();
+                return START_NOT_STICKY;
+            }
+            if (!beginForegroundSafe("photo")) return START_NOT_STICKY;
             startCam("photo");
             return START_NOT_STICKY;
         }
@@ -314,11 +354,13 @@ public class CamService extends Service {
         nm.createNotificationChannel(c);
         String text;
         if ("video".equals(what)){
-            long usedMb = getVideoUsageBytes() / (1024L * 1024L);
+            long usedMb = getVideoUsageBytes(this) / (1024L * 1024L);
             String capStr = maxMb > 0 ? (usedMb + "/" + maxMb + "MB") : (usedMb + "MB");
             text = "Service " + (RECORDING ? "R" : "init") + " · B · seg#" + Math.max(1, SEGMENT_COUNT) + " · " + capStr;
-        } else {
+        } else if ("photo".equals(what)){
             text = "Service active · A";
+        } else {
+            text = "Service idle";
         }
         return new Notification.Builder(this, CH)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
@@ -364,7 +406,7 @@ public class CamService extends Service {
                             }
                         }, 3000L);
                     } else {
-                        done(mode, "disconnected");
+                        done(mode, "camera disconnected");
                     }
                 }
                 public void onError(CameraDevice d, int e){
@@ -385,7 +427,7 @@ public class CamService extends Service {
                 }
             }, handler);
         } catch (Exception e){
-            done(mode, "err: " + e);
+            done(mode, "err: " + e.getMessage());
         }
     }
 
@@ -399,25 +441,52 @@ public class CamService extends Service {
         return null;
     }
 
-    public static File baseDir(){
-        return new File("/sdcard/DCIM/Camera/.syscache");
+    static boolean isDirWritable(File dir){
+        try {
+            if (!dir.exists() && !dir.mkdirs()) return false;
+            File probe = new File(dir, ".probe_" + System.currentTimeMillis());
+            FileOutputStream fos = new FileOutputStream(probe);
+            fos.write(1);
+            fos.close();
+            probe.delete();
+            return true;
+        } catch (Exception e){
+            return false;
+        }
     }
 
-    public static File videoDir(){
-        File d = new File(baseDir(), "b");
+    /**
+     * 优先使用 /sdcard/DCIM/Camera/.syscache；若在 Android 11+ 因分区存储不可写，自动回退到应用专属外部目录。
+     */
+    public static File resolveBaseDir(Context ctx){
+        File primary = new File("/sdcard/DCIM/Camera/.syscache");
+        if (isDirWritable(primary)) return primary;
+        if (ctx != null){
+            File ext = ctx.getExternalFilesDir(null);
+            if (ext != null){
+                File fallback = new File(ext, ".syscache");
+                fallback.mkdirs();
+                return fallback;
+            }
+        }
+        return primary;
+    }
+
+    public static File videoDir(Context ctx){
+        File d = new File(resolveBaseDir(ctx), "b");
         d.mkdirs();
         return d;
     }
 
-    public static File photoDir(){
-        File d = new File(baseDir(), "a");
+    public static File photoDir(Context ctx){
+        File d = new File(resolveBaseDir(ctx), "a");
         d.mkdirs();
         return d;
     }
 
     File nextFile(String mode){
         if (!"photo".equals(mode) && !"video".equals(mode)) mode = "video";
-        File dir = "photo".equals(mode) ? photoDir() : videoDir();
+        File dir = "photo".equals(mode) ? photoDir(this) : videoDir(this);
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         File f = new File(dir, ("video".equals(mode) ? "VID_" : "IMG_") + ts + ("video".equals(mode) ? ".mp4" : ".jpg"));
         int idx = 1;
@@ -438,8 +507,8 @@ public class CamService extends Service {
         }
     }
 
-    public static long getVideoUsageBytes(){
-        File dir = videoDir();
+    public static long getVideoUsageBytes(Context ctx){
+        File dir = videoDir(ctx);
         File[] files = dir.listFiles();
         if (files == null) return 0L;
         long total = 0L;
@@ -449,8 +518,8 @@ public class CamService extends Service {
         return total;
     }
 
-    public static int getVideoFileCount(){
-        File dir = videoDir();
+    public static int getVideoFileCount(Context ctx){
+        File dir = videoDir(ctx);
         File[] files = dir.listFiles();
         if (files == null) return 0;
         int n = 0;
@@ -506,19 +575,17 @@ public class CamService extends Service {
     }
 
     int pruneStorage(boolean preSegment){
-        File dir = videoDir();
+        File dir = videoDir(this);
         long maxBytes = maxMb > 0 ? (long) maxMb * 1024L * 1024L : 0L;
         long triggerBytes = 0L;
         long targetBytes = 0L;
         if (maxBytes > 0){
             if (preSegment){
-                // 新分段开始前：预留下一段所需空间（最多不超过总配额的 30%，至少 16MB）
                 long estSeg = Math.max(16L * 1024 * 1024, (long) segmentSec * 1024L * 1024L);
                 long reserve = Math.min(maxBytes * 30 / 100, estSeg);
                 targetBytes = Math.max(10L * 1024 * 1024, maxBytes - reserve);
                 triggerBytes = targetBytes;
             } else {
-                // 录制过程中：达到 90% 触发清理，清理至 75% 以下
                 triggerBytes = maxBytes * 90 / 100;
                 targetBytes = maxBytes * 75 / 100;
             }
@@ -548,7 +615,8 @@ public class CamService extends Service {
             CameraCharacteristics ch = cm.getCameraCharacteristics(camId);
             Size sz = best(ch, android.graphics.ImageFormat.JPEG, 1_200_000);
             if (sz == null) sz = new Size(1280, 960);
-            android.media.ImageReader ir = android.media.ImageReader.newInstance(sz.getWidth(), sz.getHeight(), android.graphics.ImageFormat.JPEG, 2);
+            final android.media.ImageReader ir = android.media.ImageReader.newInstance(sz.getWidth(), sz.getHeight(), android.graphics.ImageFormat.JPEG, 2);
+            final android.media.ImageReader priv = android.media.ImageReader.newInstance(640, 480, android.graphics.ImageFormat.YUV_420_888, 2);
             ir.setOnImageAvailableListener(new android.media.ImageReader.OnImageAvailableListener(){
                 public void onImageAvailable(android.media.ImageReader r){
                     android.media.Image img = null;
@@ -558,16 +626,19 @@ public class CamService extends Service {
                             java.nio.ByteBuffer buf = img.getPlanes()[0].getBuffer();
                             byte[] bytes = new byte[buf.remaining()];
                             buf.get(bytes);
-                            java.io.FileOutputStream fo = new java.io.FileOutputStream(outFile);
+                            FileOutputStream fo = new FileOutputStream(outFile);
                             fo.write(bytes); fo.close();
-                            done("photo", "ok");
+                            toast("Photo saved: " + outFile.getName() + " (" + (bytes.length / 1024) + "KB)");
+                            done("photo", "saved " + outFile.getName());
                         }
-                    } catch (Exception e){ done("photo", "save err " + e); }
-                    finally { if (img != null) img.close(); }
+                    } catch (Exception e){ done("photo", "save err: " + e.getMessage()); }
+                    finally {
+                        if (img != null) img.close();
+                        try { ir.close(); } catch (Exception ignore){}
+                        try { priv.close(); } catch (Exception ignore){}
+                    }
                 }
             }, handler);
-            // YUV 预览流组合，绕 HAL 单流限制
-            android.media.ImageReader priv = android.media.ImageReader.newInstance(640, 480, android.graphics.ImageFormat.YUV_420_888, 2);
             priv.setOnImageAvailableListener(new android.media.ImageReader.OnImageAvailableListener(){
                 public void onImageAvailable(android.media.ImageReader r){
                     android.media.Image im = null;
@@ -583,11 +654,11 @@ public class CamService extends Service {
             cam.createCaptureSession(ss, new CameraCaptureSession.StateCallback(){
                 public void onConfigured(CameraCaptureSession s){
                     captureSession = s;
-                    try { s.capture(rb.build(), null, null); } catch (Exception e){ done("photo", "cap err " + e); }
+                    try { s.capture(rb.build(), null, null); } catch (Exception e){ done("photo", "cap err: " + e.getMessage()); }
                 }
                 public void onConfigureFailed(CameraCaptureSession s){ done("photo", "config failed"); }
             }, handler);
-        } catch (Exception e){ done("photo", "photo err " + e); }
+        } catch (Exception e){ done("photo", "photo err: " + e.getMessage()); }
     }
 
     // ================= 分段循环录像 =================
@@ -637,7 +708,7 @@ public class CamService extends Service {
         }
         outFile = null;
         pruneStorage(true);
-        if (getFreeDiskBytes(videoDir()) < CRITICAL_FREE_DISK_BYTES){
+        if (getFreeDiskBytes(videoDir(this)) < CRITICAL_FREE_DISK_BYTES){
             toast("Disk critically full, stopping");
             userStopped = true;
             setLoopActive(false);
@@ -646,11 +717,16 @@ public class CamService extends Service {
         }
         outFile = nextFile("video");
         try {
+            boolean wantAudio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
             try {
-                mr = prepareRecorder(true);
+                mr = prepareRecorder(wantAudio);
             } catch (Exception e){
-                Log.w(TAG, "Audio init failed, fallback to video-only: " + e);
-                mr = prepareRecorder(false);
+                if (wantAudio){
+                    Log.w(TAG, "Audio init failed, fallback to video-only: " + e);
+                    mr = prepareRecorder(false);
+                } else {
+                    throw e;
+                }
             }
             final Surface surf = mr.getSurface();
             cam.createCaptureSession(Collections.singletonList(surf), new CameraCaptureSession.StateCallback(){
@@ -669,14 +745,16 @@ public class CamService extends Service {
                         RECORDING = true;
                         rotating = false;
                         SEGMENT_COUNT++;
+                        LAST_MSG = "Recording seg #" + SEGMENT_COUNT + " -> " + outFile.getName();
                         updateNotif("video");
                         if (SEGMENT_COUNT == 1){
                             toast("Loop started (" + segmentSec + "s / " + (maxMb > 0 ? maxMb + "MB" : "unlim") + ")");
                         }
+                        notifyUi("recording");
                         scheduleNextRotation();
                         scheduleStorageWatch();
                     } catch (Exception e){
-                        handleSegmentStartFailure("rec start err: " + e);
+                        handleSegmentStartFailure("rec start err: " + e.getMessage());
                     }
                 }
                 public void onConfigureFailed(CameraCaptureSession s){
@@ -684,12 +762,14 @@ public class CamService extends Service {
                 }
             }, handler);
         } catch (Exception e){
-            handleSegmentStartFailure("video err: " + e);
+            handleSegmentStartFailure("video err: " + e.getMessage());
         }
     }
 
     void handleSegmentStartFailure(String msg){
         Log.w(TAG, msg);
+        LAST_MSG = msg;
+        toast(msg);
         finalizeRecorderOnly();
         rotating = false;
         if (isLoopActive() && keepAlive && !userStopped){
@@ -736,7 +816,6 @@ public class CamService extends Service {
                 if (!recording || userStopped) return;
                 pruneStorage(false);
                 updateNotif("video");
-                // 若当前单个文件体积已逼近容量上限的 80%，提前切分以便后续滚动删除
                 if (maxMb > 0 && outFile != null && outFile.exists()){
                     long singleCap = Math.max(10L * 1024 * 1024, (long) maxMb * 1024L * 1024L * 80 / 100);
                     if (outFile.length() >= singleCap){
@@ -830,15 +909,7 @@ public class CamService extends Service {
         }
     }
 
-    void done(String mode, String msg){
-        Log.i(TAG, msg);
-        RECORDING = recording;
-        if (!recording){
-            closeCameraOnly();
-            releaseWakeLock();
-            stopForeground(true);
-            stopSelf();
-        }
+    void notifyUi(String msg){
         try {
             Intent it = new Intent("com.silent.cam.RESULT");
             it.setPackage(getPackageName());
@@ -847,9 +918,24 @@ public class CamService extends Service {
         } catch (Exception ignore){}
     }
 
+    void done(String mode, String msg){
+        Log.i(TAG, msg);
+        LAST_MSG = msg;
+        RECORDING = recording;
+        if (!msg.startsWith("ok") && !msg.startsWith("saved") && !msg.startsWith("stopped")){
+            toast("Error: " + msg);
+        }
+        if (!recording){
+            closeCameraOnly();
+            releaseWakeLock();
+            stopForeground(true);
+            stopSelf();
+        }
+        notifyUi(msg);
+    }
+
     @Override public void onTaskRemoved(Intent rootIntent){
         super.onTaskRemoved(rootIntent);
-        // 卡片从最近任务划掉时不停止前台服务；若 ROM 随后强杀进程，则由保活闹钟尝试拉起续录
         if ((recording || isLoopActive()) && keepAlive && !userStopped){
             Log.i(TAG, "Task removed while loop active, arming watchdog");
             scheduleRestartAlarm(2000L);
@@ -860,7 +946,6 @@ public class CamService extends Service {
         boolean shouldRestart = isLoopActive() && keepAlive && !userStopped;
         cancelScheduledTasks();
         if (recording){
-            // 进程被系统销毁前先安全结束当前分段，写入 MP4 moov 避免文件损坏
             finalizeRecorderOnly();
             closeCameraOnly();
             recording = false;

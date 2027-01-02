@@ -4,15 +4,15 @@
 
 > **安装包下载**
 >
-> - **最新版本（v1.3 · 支持分段循环录制、容量上限自动清理、后台保活续录）**：
->   - GitHub Releases：[v1.3 Release](https://github.com/jun945/silentcam/releases/tag/v1.3) · [`SysMonitor-v1.3.apk`](https://github.com/jun945/silentcam/releases/download/v1.3/SysMonitor-v1.3.apk)
->   - 仓库直链：[`release/SysMonitor-v1.3.apk`](release/SysMonitor-v1.3.apk)
-> - **历史版本（v1.2 原始归档）**：[`release/SysMonitor-v1.2.apk`](release/SysMonitor-v1.2.apk)
+> - **最新版本（v1.3.1 · 修复首次安装无权限时按钮无反应、增加自动弹窗申请权限与 Android 14 存储兼容）**：
+>   - GitHub Releases：[v1.3.1 Release](https://github.com/jun945/silentcam/releases/tag/v1.3.1) · [`SysMonitor-v1.3.1.apk`](https://github.com/jun945/silentcam/releases/download/v1.3.1/SysMonitor-v1.3.1.apk)
+>   - 仓库直链：[`release/SysMonitor-v1.3.1.apk`](release/SysMonitor-v1.3.1.apk)
+> - **历史版本**：[`v1.3`](release/SysMonitor-v1.3.apk) · [`v1.2`](release/SysMonitor-v1.2.apk)
 > - **SHA-256 校验**：见 [`release/SHA256SUMS.txt`](release/SHA256SUMS.txt)
-> - **包名 / 版本**：`com.silent.cam` · `v1.3`（`versionCode = 4`）
+> - **包名 / 版本**：`com.silent.cam` · `v1.3.1`（`versionCode = 5`）
 > - **SDK 要求**：`minSdkVersion = 26`（Android 8.0+），`targetSdkVersion = 29`
 >
-> **升级提示**：`v1.3` 使用新的本地构建证书签名，若设备已安装 `v1.2`，请先卸载旧版再安装 `v1.3`。
+> **升级提示**：若设备已安装 `v1.2` 或 `v1.3`，请先卸载旧版再安装 `v1.3.1`（后续版本将复用本地签名密钥，支持直接覆盖安装）。
 
 ## 功能特性
 
@@ -122,7 +122,8 @@ KEY_PASS=mypassword \
 
 | 版本 | versionCode | 文件 | 体积 | APK SHA-256 |
 | --- | --- | --- | --- | --- |
-| **v1.3** | **4** | `release/SysMonitor-v1.3.apk` | 29,069 B | `eaaaa650c8cc6fafef8b339b1019ab2cbc3af1c05bec0860cfc43ec25300d9d6` |
+| **v1.3.1** | **5** | `release/SysMonitor-v1.3.1.apk` | 29,069 B | `a69fd050cd0a134cc5728947683729100e126117c84fc2fe4627149f58047491` |
+| v1.3 | 4 | `release/SysMonitor-v1.3.apk` | 29,069 B | `eaaaa650c8cc6fafef8b339b1019ab2cbc3af1c05bec0860cfc43ec25300d9d6` |
 | v1.2 | 3 | `release/SysMonitor-v1.2.apk` | 16,775 B | `2f670705fcb10ba817b16099e31d4a334d40fa28a3c3012d5cc7f599e92a42b7` |
 
 ## 免责声明
